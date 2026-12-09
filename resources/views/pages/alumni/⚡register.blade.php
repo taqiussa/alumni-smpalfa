@@ -37,33 +37,83 @@ new #[Layout('layouts.public'), Title('Daftar Alumni Bercerita')] class extends 
             <flux:checkbox name="persetujuan_publikasi" value="1" label="Saya menyetujui publikasi karya." required />
             <flux:checkbox name="patuh_ketentuan" value="1" label="Saya mematuhi ketentuan program." required />
             <div x-show="loading" x-cloak class="space-y-2 rounded-xl border border-primary-light bg-primary-light/15 p-4 text-sm text-slate-700">
-                <div class="flex items-center justify-between gap-4"><span x-text="status"></span><span class="font-semibold" x-text="progress + '%'"></span></div>
-                <div class="h-2 overflow-hidden rounded-full bg-primary-light/30"><div class="h-full bg-primary-dark transition-[width] duration-200" :style="`width: ${progress}%`"></div></div>
+                <div class="flex items-center gap-2" role="status">
+                    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" class="size-5 shrink-0 text-primary-dark motion-safe:animate-spin">
+                        <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" class="opacity-25" />
+                        <path d="M12 3a9 9 0 0 1 9 9" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
+                    </svg>
+                    <span class="font-semibold" x-text="status"></span>
+                </div>
+                <div x-show="phase === 'uploading' && progress !== null" class="flex items-center gap-3">
+                    <progress aria-label="Progres unggah video" class="h-2 min-w-0 flex-1 accent-primary-dark" max="100" :value="progress ?? 0"></progress>
+                    <span aria-hidden="true" class="min-w-10 text-right font-semibold tabular-nums" x-text="progress + '%'"></span>
+                </div>
+                <p>Jangan tutup halaman ini sampai pendaftaran selesai.</p>
             </div>
-            <p x-show="error" x-cloak class="rounded-lg bg-red-50 p-3 text-sm text-red-700" x-text="error"></p>
-            <div class="flex flex-wrap gap-3"><flux:button type="submit" variant="primary" x-bind:disabled="loading">Kirim pendaftaran</flux:button><flux:button type="button" variant="ghost" x-show="loading" @click="cancel" x-bind:disabled="cancelling">Batalkan upload</flux:button></div>
+            <p x-show="error" x-cloak role="alert" class="rounded-lg bg-red-50 p-3 text-sm text-red-700" x-text="error"></p>
+            <div class="flex flex-wrap gap-3">
+                <flux:button type="submit" variant="primary" x-bind:disabled="loading">
+                    <span x-text="loading ? 'Sedang diproses…' : 'Kirim pendaftaran'">Kirim pendaftaran</span>
+                </flux:button>
+                <flux:button type="button" variant="ghost" x-show="phase === 'uploading'" x-cloak @click="cancel">Batalkan upload</flux:button>
+            </div>
         </form>
     </div>
 
     @script
         <script>
             Alpine.data('alumniVideoRegistration', () => ({
-                loading: false, cancelling: false, progress: 0, status: '', error: '', xhr: null, upload: null,
-                async submit() {
-                    const form = document.getElementById('alumni-registration-form'); const file = this.$refs.video.files[0]; this.error = '';
+                loading: false, phase: 'idle', progress: null, status: '', error: '', xhr: null, upload: null,
+                async submit(event) {
+                    if (this.loading) return;
+
+                    const form = event.currentTarget;
+                    const file = this.$refs.video.files[0];
+                    this.error = '';
                     if (!form.reportValidity() || !file) return;
-                    if (!this.isSupportedVideo(file) || !await this.hasExpectedFileSignature(file)) { this.error = 'Pilih video MP4 atau MOV yang valid.'; return; }
-                    this.loading = true; this.progress = 0;
+
+                    const registration = Object.fromEntries(new FormData(form).entries());
+                    delete registration.video;
+                    this.loading = true;
+                    this.phase = 'preparing';
+                    this.progress = null;
+                    this.status = 'Memeriksa video…';
+
                     try {
-                        this.status = 'Mempersiapkan upload…';
+                        if (!this.isSupportedVideo(file) || !await this.hasExpectedFileSignature(file)) {
+                            throw new Error('Pilih video MP4 atau MOV yang valid.');
+                        }
+
+                        this.status = 'Menyiapkan unggahan…';
                         this.upload = await this.requestJson(@js(route('alumni.registration.presign')), { file_name: file.name, content_type: file.type, size: file.size });
-                        this.status = 'Mengunggah video…'; await this.uploadToS3(this.upload, file);
-                        this.status = 'Memverifikasi video…';
-                        const registration = Object.fromEntries(new FormData(form).entries()); delete registration.video; registration.upload_token = this.upload.upload_token; registration.object_key = this.upload.object_key;
-                        this.status = 'Menyimpan pendaftaran…'; const result = await this.requestJson(@js(route('alumni.registration.confirm')), registration); window.location.assign(result.redirect_url);
+
+                        this.phase = 'uploading';
+                        this.status = 'Mengunggah video…';
+                        await this.uploadToS3(this.upload, file);
+
+                        this.phase = 'saving';
+                        this.status = 'Video terunggah. Menyimpan pendaftaran…';
+                        registration.upload_token = this.upload.upload_token;
+                        registration.object_key = this.upload.object_key;
+                        const result = await this.requestJson(@js(route('alumni.registration.confirm')), registration);
+                        window.location.assign(result.redirect_url);
                     } catch (error) {
-                        if (this.upload) await this.cleanup();
-                        this.error = error.message || 'Pendaftaran tidak dapat diproses.'; this.loading = false; this.progress = 0; this.status = ''; this.upload = null;
+                        if (this.upload) {
+                            this.phase = 'cleaning';
+                            this.status = 'Membersihkan unggahan…';
+                            try {
+                                await this.cleanup();
+                            } catch {
+                                // A cleanup failure must not keep the form locked.
+                            }
+                        }
+
+                        this.error = error.message || 'Pendaftaran tidak dapat diproses.';
+                        this.loading = false;
+                        this.phase = 'idle';
+                        this.progress = null;
+                        this.status = '';
+                        this.upload = null;
                     }
                 },
                 isSupportedVideo(file) {
@@ -86,17 +136,42 @@ new #[Layout('layouts.public'), Title('Daftar Alumni Bercerita')] class extends 
                 },
                 uploadToS3(upload, file) {
                     return new Promise((resolve, reject) => {
-                        this.xhr = new XMLHttpRequest(); this.xhr.open('PUT', upload.upload_url, true); this.xhr.timeout = 300000;
-                        Object.entries(upload.headers).forEach(([name, value]) => this.xhr.setRequestHeader(name, value));
-                        this.xhr.upload.onprogress = event => { if (event.lengthComputable) this.progress = Math.round((event.loaded / event.total) * 100); };
-                        this.xhr.onload = () => this.xhr.status >= 200 && this.xhr.status < 300 ? (this.progress = 100, resolve()) : reject(new Error(`Upload ke penyimpanan gagal (HTTP ${this.xhr.status}).`));
-                        this.xhr.onerror = () => reject(new Error('Koneksi langsung ke penyimpanan gagal.')); this.xhr.ontimeout = () => reject(new Error('Waktu upload habis. Silakan coba lagi.')); this.xhr.onabort = () => reject(new Error('Upload video dibatalkan.')); this.xhr.send(file);
+                        const xhr = new XMLHttpRequest();
+                        this.xhr = xhr;
+                        xhr.open('PUT', upload.upload_url, true);
+                        xhr.timeout = 300000;
+                        Object.entries(upload.headers).forEach(([name, value]) => xhr.setRequestHeader(name, value));
+
+                        xhr.upload.onprogress = event => {
+                            if (event.lengthComputable && event.total > 0) {
+                                this.progress = Math.floor((event.loaded / event.total) * 100);
+                            }
+                        };
+                        xhr.upload.onload = () => {
+                            this.status = 'Video terkirim. Menunggu konfirmasi penyimpanan…';
+                        };
+                        xhr.onloadend = () => { this.xhr = null; };
+                        xhr.onload = () => xhr.status >= 200 && xhr.status < 300
+                            ? resolve()
+                            : reject(new Error(`Upload ke penyimpanan gagal (HTTP ${xhr.status}).`));
+                        xhr.onerror = () => reject(new Error('Koneksi langsung ke penyimpanan gagal.'));
+                        xhr.ontimeout = () => reject(new Error('Waktu upload habis. Silakan coba lagi.'));
+                        xhr.onabort = () => reject(new Error('Upload video dibatalkan.'));
+                        xhr.send(file);
                     });
                 },
-                async cancel() { this.cancelling = true; this.xhr?.abort(); await this.cleanup(); this.loading = false; this.cancelling = false; this.progress = 0; this.status = ''; this.upload = null; },
+                cancel() {
+                    if (this.phase === 'uploading') this.xhr?.abort();
+                },
                 async cleanup() {
                     if (!this.upload) return;
-                    await fetch(@js(route('alumni.registration.cancel')), { method: 'DELETE', credentials: 'same-origin', keepalive: true, headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': @js(csrf_token()) }, body: JSON.stringify({ upload_token: this.upload.upload_token, object_key: this.upload.object_key }) });
+                    const controller = new AbortController();
+                    const timeout = setTimeout(() => controller.abort(), 5000);
+                    try {
+                        await fetch(@js(route('alumni.registration.cancel')), { method: 'DELETE', credentials: 'same-origin', keepalive: true, signal: controller.signal, headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': @js(csrf_token()) }, body: JSON.stringify({ upload_token: this.upload.upload_token, object_key: this.upload.object_key }) });
+                    } finally {
+                        clearTimeout(timeout);
+                    }
                 },
             }));
         </script>
