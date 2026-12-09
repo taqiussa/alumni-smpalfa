@@ -31,7 +31,6 @@ new #[Layout('layouts.public'), Title('Daftar Alumni Bercerita')] class extends 
             <div class="space-y-2">
                 <label for="alumni-video" class="text-sm font-medium text-slate-700">Video asli MP4/MOV (maks. 100 MB)</label>
                 <input id="alumni-video" x-ref="video" name="video" type="file" accept="video/mp4,video/quicktime,.mp4,.mov" required class="block w-full rounded-lg border border-slate-500 bg-white p-2 text-sm text-slate-700 file:mr-3 file:rounded-md file:border-0 file:bg-primary-light/20 file:px-3 file:py-1.5 file:font-medium file:text-primary-dark hover:border-slate-600 focus:border-primary-dark focus:ring-2 focus:ring-primary-dark/30" :disabled="loading" />
-                <p class="text-sm text-slate-600">Video langsung dikirim dari browser ke penyimpanan privat dan tidak melalui server aplikasi.</p>
             </div>
             <flux:checkbox name="keaslian" value="1" label="Saya menyatakan karya ini asli." required />
             <flux:checkbox name="persetujuan_publikasi" value="1" label="Saya menyetujui publikasi karya." required />
