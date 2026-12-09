@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Exceptions\AlumniVideoNotReady;
 use App\Models\AlumniUploadSession;
 use App\Models\AlumniVideo;
 use Illuminate\Support\Facades\Storage;
@@ -49,7 +50,7 @@ class AlumniVideoStorage
         $disk = Storage::disk(config('alumni.disk_private'));
 
         if (! $disk->exists($upload->object_key)) {
-            throw new RuntimeException('Video belum ditemukan di penyimpanan.');
+            throw new AlumniVideoNotReady('Video belum ditemukan di penyimpanan.');
         }
 
         // The S3 adapter resolves both fields with HeadObject; the original file never traverses PHP.

@@ -1,5 +1,6 @@
 <?php
 
+use App\Exceptions\AlumniVideoNotReady;
 use App\Services\AlumniVideoStorage;
 use Illuminate\Support\Str;
 use Mockery\MockInterface;
@@ -97,7 +98,7 @@ it('returns 422 when the confirmation token is not authorized', function () {
 it('returns 422 and creates no participant when the object was not uploaded', function () {
     $storage = fakeVideoStorage();
     $upload = presignedUpload($storage);
-    $storage->shouldReceive('verify')->once()->andThrow(new RuntimeException('Video belum ditemukan di penyimpanan.'));
+    $storage->shouldReceive('verify')->once()->andThrow(new AlumniVideoNotReady('Video belum ditemukan di penyimpanan.'));
     $storage->shouldReceive('delete')->once()->with($upload['object_key']);
 
     confirmUpload(registrationPayload([
@@ -140,4 +141,47 @@ it('registers only a verified upload and rejects replay', function () {
 
     confirmUpload($request)->assertUnprocessable()->assertJsonValidationErrors(['upload_token']);
     $this->assertDatabaseCount('alumni_peserta', 1);
+});
+
+it('waits without deleting the upload when early confirmation precedes storage visibility', function () {
+    $storage = fakeVideoStorage();
+    $upload = presignedUpload($storage);
+    $storage->shouldReceive('verify')->once()->ordered()->andThrow(new AlumniVideoNotReady('Video belum ditemukan di penyimpanan.'));
+    $storage->shouldReceive('verify')->once()->ordered()->andReturn([
+        'disk' => 'alumni_private',
+        'object_key' => $upload['object_key'],
+        'original_name' => 'cerita.mp4',
+        'mime_type' => 'video/mp4',
+        'ukuran' => 1024,
+    ]);
+    $storage->shouldNotReceive('delete');
+
+    $request = registrationPayload([
+        'upload_token' => $upload['upload_token'],
+        'object_key' => $upload['object_key'],
+        'wait_for_storage' => true,
+    ]);
+
+    confirmUpload($request)->assertAccepted()->assertExactJson(['status' => 'pending_storage']);
+    $this->assertDatabaseCount('alumni_peserta', 0);
+    $this->assertDatabaseHas('alumni_upload_sessions', ['object_key' => $upload['object_key'], 'status' => 'presigned']);
+
+    confirmUpload($request)->assertCreated()->assertJsonStructure(['redirect_url', 'registration_code']);
+    $this->assertDatabaseCount('alumni_peserta', 1);
+    $this->assertDatabaseHas('alumni_upload_sessions', ['object_key' => $upload['object_key'], 'status' => 'completed']);
+});
+
+it('rejects an invalid object instead of treating its verification error as pending', function () {
+    $storage = fakeVideoStorage();
+    $upload = presignedUpload($storage);
+    $storage->shouldReceive('verify')->once()->andThrow(new RuntimeException('Metadata video di penyimpanan tidak sesuai.'));
+    $storage->shouldReceive('delete')->once()->with($upload['object_key']);
+
+    confirmUpload(registrationPayload([
+        'upload_token' => $upload['upload_token'],
+        'object_key' => $upload['object_key'],
+        'wait_for_storage' => true,
+    ]))->assertUnprocessable()->assertJsonValidationErrors(['object_key']);
+
+    $this->assertDatabaseCount('alumni_peserta', 0);
 });

@@ -86,17 +86,12 @@ new #[Layout('layouts.public'), Title('Daftar Alumni Bercerita')] class extends 
                         this.status = 'Menyiapkan unggahan…';
                         this.upload = await this.requestJson(@js(route('alumni.registration.presign')), { file_name: file.name, content_type: file.type, size: file.size });
 
-                        this.phase = 'uploading';
-                        this.status = 'Mengunggah video…';
-                        await this.uploadToS3(this.upload, file);
-
-                        this.phase = 'saving';
-                        this.status = 'Video terunggah. Menyimpan pendaftaran…';
                         registration.upload_token = this.upload.upload_token;
                         registration.object_key = this.upload.object_key;
-                        const result = await this.requestJson(@js(route('alumni.registration.confirm')), registration);
+                        const result = await this.uploadAndConfirm(file, registration);
                         window.location.assign(result.redirect_url);
                     } catch (error) {
+                        if (this.phase === 'saving') this.xhr?.abort();
                         if (this.upload) {
                             this.phase = 'cleaning';
                             this.status = 'Membersihkan unggahan…';
@@ -133,7 +128,37 @@ new #[Layout('layouts.public'), Title('Daftar Alumni Bercerita')] class extends 
                         const payload = await response.json(); if (!response.ok) throw new Error(payload.errors ? Object.values(payload.errors).flat().join(' ') : (payload.message || 'Permintaan gagal.')); return payload;
                     });
                 },
-                uploadToS3(upload, file) {
+                async uploadAndConfirm(file, registration) {
+                    const confirmUrl = @js(route('alumni.registration.confirm'));
+                    this.phase = 'uploading';
+                    this.status = 'Mengunggah video…';
+
+                    let sent;
+                    const bodySent = new Promise(resolve => { sent = resolve; });
+                    const put = this.uploadToS3(this.upload, file, sent);
+                    const putComplete = put.then(() => 'complete');
+                    let stage = await Promise.race([putComplete, bodySent]);
+
+                    this.phase = 'saving';
+                    this.status = 'Memeriksa video dan menyimpan pendaftaran…';
+
+                    // Start once the browser has sent the body, but let the server verify the object.
+                    if (stage !== 'complete') {
+                        for (const delay of [1000, 2000, 4000]) {
+                            const result = await this.requestJson(confirmUrl, { ...registration, wait_for_storage: true });
+                            if (result.status !== 'pending_storage') return result;
+
+                            this.status = 'Menunggu penyimpanan menerima video…';
+                            stage = await Promise.race([putComplete, new Promise(resolve => setTimeout(resolve, delay))]);
+                            if (stage === 'complete') break;
+                        }
+                    }
+
+                    await putComplete;
+                    this.status = 'Video terunggah. Menyimpan pendaftaran…';
+                    return this.requestJson(confirmUrl, registration);
+                },
+                uploadToS3(upload, file, onBodySent) {
                     return new Promise((resolve, reject) => {
                         const xhr = new XMLHttpRequest();
                         this.xhr = xhr;
@@ -146,9 +171,7 @@ new #[Layout('layouts.public'), Title('Daftar Alumni Bercerita')] class extends 
                                 this.progress = Math.floor((event.loaded / event.total) * 100);
                             }
                         };
-                        xhr.upload.onload = () => {
-                            this.status = 'Video terkirim. Menunggu konfirmasi penyimpanan…';
-                        };
+                        xhr.upload.onload = () => onBodySent();
                         xhr.onloadend = () => { this.xhr = null; };
                         xhr.onload = () => xhr.status >= 200 && xhr.status < 300
                             ? resolve()
