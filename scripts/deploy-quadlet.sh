@@ -186,6 +186,7 @@ import os
 import re
 import subprocess
 import signal
+import shlex
 import sys
 import tempfile
 import time
@@ -295,7 +296,9 @@ def plan(base, conf, tfiles):
                 existing=existing, span=hit.span(2))
 
 def candidate_config(item, image):
-    template=item["template"]
+    target_path=item["target_path"]
+    target_exists=target_path.exists()
+    template=target_path.read_text() if target_exists else item["template"]
     m=require(BLOCK.search(template), "missing [Container]")
     body=m[1]
     require(not re.search(r"(?m)^\s*PublishPort\s*=|--network-alias|--publish|--ip(?:4|6)?\b",body),
@@ -305,15 +308,60 @@ def candidate_config(item, image):
     if item["base"]=="sdalfa_berkahaulia":
         additions += ["Environment=APP_DEBUG=false", "Environment=SESSION_SECURE_COOKIE=true"]
     # The canonical slot keeps its existing network aliases; the new slot must not claim them.
-    if item["target"]!=item["base"]:
+    if not target_exists and item["target"]!=item["base"]:
         remove+=r"|ContainerName|HostName|IP|IP6|MACAddress|Network"
         additions += [f'ContainerName={item["target"]}',f'Network={item["net"]}']
     body=re.sub(rf"(?m)^[ \t]*(?:{remove})[ \t]*=.*\n?", "",body)
-    body=re.sub(r"(?m)^[ \t]*Environment\s*=\s*(?:AUTORUN_ENABLED|AUTORUN_LARAVEL_MIGRATION|AUTORUN_LARAVEL_MIGRATION_FORCE|AUTORUN_LARAVEL_SCHEDULE|SCHEDULER_ENABLED)=[^\n]*\n?","",body)
-    additions += ["Environment=AUTORUN_ENABLED=false","Environment=AUTORUN_LARAVEL_MIGRATION=false",
-                  "Environment=AUTORUN_LARAVEL_MIGRATION_FORCE=false",
-                  "Environment=AUTORUN_LARAVEL_SCHEDULE=false","Environment=SCHEDULER_ENABLED=false"]
+    # Keep the existing slot’s production startup policy and environment sources.
     return template[:m.start(1)]+body.rstrip()+"\n"+"\n".join(additions)+"\n\n"+template[m.end(1):]
+
+
+# This policy applies only to the inactive candidate while checking migrations.
+# Never force AUTORUN_ENABLED or rewrite the final slot's startup configuration.
+PREFLIGHT_ENV = dict.fromkeys((
+    "AUTORUN_LARAVEL_MIGRATION", "AUTORUN_LARAVEL_MIGRATION_FORCE",
+    "AUTORUN_LARAVEL_MIGRATION_SEED", "AUTORUN_LARAVEL_SCHEDULE",
+    "SCHEDULER_ENABLED", "LARAVEL_SCHEDULER_ENABLED", "QUEUE_ENABLED", "LARAVEL_QUEUE_ENABLED",
+), "false")
+
+def preflight_config(final):
+    block=require(BLOCK.search(final),"missing candidate [Container]")
+    def sanitize(m):
+        raw=m[1]
+        require(not raw.rstrip().endswith("\\"),"multiline Environment cannot be verified for preflight")
+        fields=shlex.split(raw)
+        kept=[field for field in fields if field.partition("=")[0] not in PREFLIGHT_ENV]
+        if fields==kept:
+            return m[0]
+        return "Environment="+shlex.join(kept)+"\n" if kept else ""
+    body=re.sub(r"(?m)^[ \t]*Environment[ \t]*=[ \t]*([^\n]*)\n?",sanitize,block[1])
+    overrides="\n".join(f"Environment={k}={v}" for k,v in PREFLIGHT_ENV.items())
+    return final[:block.start(1)]+body.rstrip()+"\n"+overrides+"\n\n"+final[block.end(1):]
+
+def check_preflight_unit(unit):
+    start=command("systemctl","--user","show",unit,"-p","ExecStart","--value").stdout
+    argv=require(re.search(r"\bargv\[\]=(.*?)\s+;\s+ignore_errors=",start,re.S),
+                 "cannot confirm generated preflight startup environment")
+    tokens=shlex.split(argv[1])
+    env={}
+    for index,arg in enumerate(tokens):
+        require(not re.match(r"^--(?:env-host|env-merge|unsetenv|unsetenv-all)(?:=|$)",arg),
+                "unsupported environment override in preflight command")
+        assignment=(tokens[index+1] if arg in ("--env","-e") and index+1<len(tokens)
+                    else arg.removeprefix("--env=") if arg.startswith("--env=") else "")
+        key,sep,value=assignment.partition("=")
+        if key in PREFLIGHT_ENV:
+            require(sep and value==PREFLIGHT_ENV[key],f"unsafe generated preflight {key}")
+            env[key]=value
+    require(env==PREFLIGHT_ENV,"missing safe generated preflight environment")
+
+def check_preflight_runtime(name):
+    entries=inspect(name).get("Config",{}).get("Env") or []
+    env={key:value for e in entries if "=" in e for key,value in (e.split("=",1),)}
+    require(all(env.get(key)==value for key,value in PREFLIGHT_ENV.items()),
+            f"{name}: preflight startup policy did not reach the container")
+    require(env.get("AUTORUN_LARAVEL_MIGRATION_MODE","default") in ("","default"),
+            f"{name}: unsafe migration mode for Blue–Green release")
 
 def atomic(path, content, mode):
     fd,t=tempfile.mkstemp(dir=path.parent,prefix=".bluegreen-",suffix=".tmp")
@@ -352,9 +400,7 @@ def ready(item,digest):
 def laravel_gate(item):
     name=item["target"]
     has=command("podman","exec",name,"test","-f","/var/www/html/artisan",check=False)
-    if has.returncode==1:
-        return  # Non-Laravel artifact.
-    require(has.returncode==0, f"{name}: unable to identify Laravel runtime")
+    require(has.returncode==0, f"{name}: could not verify Laravel artisan before routing")
     p=command("podman","exec","--workdir","/var/www/html",name,"php","artisan","migrate:status",
               "--no-interaction","--no-ansi",check=False)
     require(p.returncode==0 and not re.search(r"\bPending\b",p.stdout), f"{name}: migration pending or schema check failed; use reviewed migration before release")
@@ -414,6 +460,8 @@ def run(image,digest,bases):
     after=after.encode()
     (state/"gateway.after").write_bytes(after)
     prepared=[]
+    touched=set()
+    finals={}
     route_touched=False
     try:
         for x in items:
@@ -424,12 +472,28 @@ def run(image,digest,bases):
             mode=q.stat().st_mode & 0o777 if existed else 0o600
             if old is not None:
                 (state/(x["target"]+".before.container")).write_bytes(old)
-            candidate=candidate_config(x,image).encode()
-            atomic(q,candidate,mode)
+            candidate=candidate_config(x,image)
+            finals[x["target"]]=candidate.encode()
+            atomic(q,preflight_config(candidate).encode(),mode)
             prepared.append((x,q,old,mode))
         command("systemctl","--user","daemon-reload")
+        # Check every generated candidate before starting any temporary release.
         for x,_,_,_ in prepared:
+            check_preflight_unit(x["unit"])
+        for x,_,_,_ in prepared:
+            touched.add(x["unit"])
             command("systemctl","--user","restart",x["unit"])
+            ready(x,digest)
+            check_preflight_runtime(x["target"])
+            laravel_gate(x)
+        # All candidates passed without startup migrations. Activate each exact final
+        # Quadlet on its inactive slot; no traffic moves until the repeat checks pass.
+        for x,q,_,mode in prepared:
+            command("systemctl","--user","stop",x["unit"])
+            atomic(q,finals[x["target"]],mode)
+        command("systemctl","--user","daemon-reload")
+        for x,_,_,_ in prepared:
+            command("systemctl","--user","start",x["unit"])
             x["endpoint"]=ready(x,digest)
             laravel_gate(x)
         require(gateway.read_bytes()==before,"gateway changed concurrently; nothing routed")
@@ -460,12 +524,13 @@ def run(image,digest,bases):
                 print(f"Gateway rollback failed; leave both slots running and restore from {state}",file=sys.stderr)
         if can_restore:
             for x,q,old,mode in reversed(prepared):
-                command("systemctl","--user","stop",x["unit"],check=False)
+                if x["unit"] in touched:
+                    command("systemctl","--user","stop",x["unit"],check=False)
                 if old is None: q.unlink(missing_ok=True)
                 else: atomic(q,old,mode)
             command("systemctl","--user","daemon-reload",check=False)
             for x,_,old,_ in prepared:
-                if old is not None and x["existing"] and x["existing"]["State"]["Status"]=="running":
+                if x["unit"] in touched and old is not None and x["existing"] and x["existing"]["State"]["Status"]=="running":
                     command("systemctl","--user","start",x["unit"],check=False)
         raise
 
