@@ -430,6 +430,59 @@ def mounted_write(path, data):
         fp.flush()
         os.fsync(fp.fileno())
 
+# Explicit allowlist: add only reviewed, additive, old-slot-compatible migration
+# filenames to the relevant target(s) in the same feature commit. Never list
+# destructive migrations or run unreviewed pending migrations automatically.
+REVIEWED_MIGRATIONS = {
+    "smpalfa_alumni": (),
+}
+
+def prepare_reviewed_migrations(items,image):
+    require(re.fullmatch(r"docker\.io/taqiussa/smpalfa@sha256:[0-9a-f]{64}",image),
+            "reviewed migrations require the digest-pinned SMP image")
+    work=[]
+    files={}
+    for item in items:
+        base=item["base"]
+        require(base in REVIEWED_MIGRATIONS, f"{base}: no reviewed migration policy")
+        active=item["active"]
+        require(active in (base,base+"_green"), f"{base}: unexpected active slot")
+        names=REVIEWED_MIGRATIONS[base]
+        if not names:
+            continue
+        require(len(set(names))==len(names), f"{base}: duplicate reviewed migration")
+        for name in names:
+            require(re.fullmatch(r"[0-9]{4}_[0-9]{2}_[0-9]{2}_[0-9]{6}_[a-zA-Z0-9_]+\.php",name),
+                    f"{base}: invalid reviewed migration filename")
+            if name not in files:
+                p=command("podman","run","--rm","--pull=never","--network=none","--read-only",
+                          "--entrypoint","/bin/cat",image,
+                          f"/var/www/html/database/migrations/{name}",check=False)
+                require(p.returncode==0 and p.stdout.strip(),f"Reviewed migration missing from candidate: {name}")
+                files[name]=p.stdout
+            work.append((active,name,files[name]))
+    return work
+
+def apply_reviewed_migrations(work):
+    script=r"""
+        umask 077
+        migration_dir=$(mktemp -d)
+        trap 'rm -rf -- "$migration_dir"' EXIT
+        migration_file="$migration_dir/$1"
+        cat > "$migration_file"
+        php artisan migrate --force --no-interaction --realpath --path="$migration_file"
+        status=$(php artisan migrate:status --no-ansi --no-interaction --realpath --path="$migration_file")
+        printf '%s\n' "$status" | grep -Eq '[[:space:]]Ran[[:space:]]*$'
+    """
+    for active,name,content in work:
+        result=subprocess.run(["podman","exec","-i","-w","/var/www/html",active,
+                               "/bin/sh","-eu","-c",script,"sh",name],
+                              input=content,text=True,capture_output=True,timeout=300)
+        if result.returncode:
+            print(result.stdout,result.stderr,file=sys.stderr)
+            raise RuntimeError(f"{active}: reviewed migration failed or not recorded: {name}")
+        print(f"Verified: {active} {name} Ran.",flush=True)
+
 def run(image,digest,bases):
     require(re.fullmatch(r".+@sha256:[0-9a-f]{64}",image), "image must be pinned to a digest")
     digest=digest.removeprefix("sha256:")
@@ -451,6 +504,14 @@ def run(image,digest,bases):
             require(last.get("active")==x["active"], f'{x["base"]}: release state disagrees with Nginx')
             require(time.time()-last["switched_at"]>=300, f'{x["base"]}: previous slot still in five-minute drain window')
         previous[x["base"]]=guard
+
+    # The shared deploy lock is held; resolve all migration files before writes,
+    # then migrate only through the active slot(s), before standby or promotion.
+    work=prepare_reviewed_migrations(items,image)
+    if work:
+        require(gateway.read_bytes()==before and all(p.read_text()==body for p,body in tfiles),
+                "route changed concurrently; migrations not started")
+        apply_reviewed_migrations(work)
     state=Path(tempfile.mkdtemp(prefix="release-",dir=root))
     (state/"gateway.before").write_bytes(before)
     after=conf
