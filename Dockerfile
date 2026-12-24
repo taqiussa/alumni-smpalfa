@@ -2,7 +2,7 @@
 # Stage 1 — Production PHP dependencies
 # Built first because Flux CSS is resolved by Vite from vendor/.
 ########################
-FROM serversideup/php:8.4-cli AS vendor_builder
+FROM docker.io/serversideup/php:8.4-cli AS vendor_builder
 
 USER root
 WORKDIR /var/www/html
@@ -25,7 +25,7 @@ RUN composer install \
 ########################
 # Stage 2 — Frontend assets
 ########################
-FROM node:24-alpine AS frontend_builder
+FROM docker.io/library/node:24-alpine AS frontend_builder
 
 WORKDIR /app
 
@@ -40,7 +40,7 @@ RUN npm run build
 ########################
 # Stage 3 — Runtime
 ########################
-FROM serversideup/php:8.4-frankenphp
+FROM docker.io/serversideup/php:8.4-frankenphp
 
 USER root
 WORKDIR /var/www/html
