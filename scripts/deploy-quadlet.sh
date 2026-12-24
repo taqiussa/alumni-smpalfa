@@ -251,7 +251,7 @@ def aliases(base, mounted, active_cfg):
     names.discard(green)
     return net, names
 
-ROUTE_SPECS=[["smpalfa_alumni","rl-laravel-alumni",["alumnibercerita.smpalmusyaffa.sch.id"],"websecure",8080]]
+ROUTE_SPECS=[["smpalfa_alumni","smpalfa_alumni",["alumnibercerita.smpalmusyaffa.sch.id"],"websecure",8080]]
 
 def route_file(mounts):
     direct=[Path(m["Source"]) for m in mounts if m.get("Destination")=="/etc/traefik/dynamic"]
