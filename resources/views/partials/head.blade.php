@@ -1,5 +1,6 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="color-scheme" content="only light" />
 
 <title>
     {{ filled($title ?? null) ? $title.' - '.config('app.name', 'Laravel') : config('app.name', 'Laravel') }}
@@ -10,7 +11,6 @@
 
 @fonts
 
-@vite(['resources/css/app.css', 'resources/js/app.js'])
 <script>
     // This application is intentionally light-only. Clear a legacy Flux choice
     // before Flux scripts can read it, so system dark mode cannot change the UI.
@@ -19,5 +19,6 @@
     } catch (_) {}
 
     document.documentElement.classList.remove('dark');
-    document.documentElement.style.colorScheme = 'light';
+    document.documentElement.style.colorScheme = 'only light';
 </script>
+@vite(['resources/css/app.css', 'resources/js/app.js'])

@@ -1,6 +1,10 @@
 @import 'tailwindcss';
 @import '../../vendor/livewire/flux/dist/flux.css';
 
+/* Flux supplies dark utilities internally. Make them impossible to activate,
+   even on a dark device or when an old theme preference adds a dark class. */
+@custom-variant dark (&:not(*));
+
 @source '../views';
 @source '../../vendor/laravel/framework/src/Illuminate/Pagination/resources/views/*.blade.php';
 @source '../../vendor/livewire/flux-pro/stubs/**/*.blade.php';
@@ -28,13 +32,13 @@
 
 @layer base {
     :root {
-        color-scheme: light;
+        color-scheme: only light;
     }
 
     html,
     body {
         @apply bg-slate-50 text-slate-700;
-        color-scheme: light;
+        color-scheme: only light;
     }
 
     *,
@@ -49,7 +53,7 @@
     select,
     textarea,
     button {
-        color-scheme: light;
+        color-scheme: only light;
     }
 }
 

@@ -89,3 +89,21 @@ test('a login session persists for the next request and logout invalidates it', 
     $this->assertGuest('web');
     $this->get(route('alumni.dashboard'))->assertRedirect(route('login'));
 });
+
+test('public and internal alumni pages declare a light only color scheme', function (): void {
+    foreach (['home', 'alumni.register', 'login'] as $routeName) {
+        $this->get(route($routeName))->assertOk()
+            ->assertSee('<meta name="color-scheme" content="only light" />', false)
+            ->assertSee("localStorage.setItem('flux.appearance', 'light')", false);
+    }
+
+    $this->actingAs(User::factory()->create(), 'web');
+
+    foreach (['alumni.dashboard', 'alumni.participants', 'alumni.curation', 'alumni.publications', 'alumni.scoring'] as $routeName) {
+        $this->get(route($routeName))->assertOk()
+            ->assertSee('<meta name="color-scheme" content="only light" />', false)
+            ->assertSee("localStorage.setItem('flux.appearance', 'light')", false);
+    }
+
+    $this->get('/settings/appearance')->assertNotFound();
+});
