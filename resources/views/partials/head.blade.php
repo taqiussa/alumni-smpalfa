@@ -6,8 +6,8 @@
     {{ filled($title ?? null) ? $title.' - '.config('app.name', 'Laravel') : config('app.name', 'Laravel') }}
 </title>
 
-<link rel="icon" href="https://is3.cloudhost.id/alfa/smp/public/logo.png" type="image/png">
-<link rel="apple-touch-icon" href="https://is3.cloudhost.id/alfa/smp/public/logo.png">
+<link rel="icon" href="{{ asset('images/logo.png') }}" type="image/png">
+<link rel="apple-touch-icon" href="{{ asset('images/logo.png') }}">
 
 @fonts
 

@@ -5,7 +5,9 @@ use App\Models\User;
 test('login screen can be rendered', function () {
     $response = $this->get(route('login'));
 
-    $response->assertOk();
+    $response->assertOk()
+        ->assertSeeHtml('href="'.asset('images/logo.png').'"');
+    expect(getimagesize(public_path('images/logo.png'))['mime'])->toBe('image/png');
 });
 
 test('users can authenticate using the login screen', function () {

@@ -5,13 +5,13 @@
 @if($sidebar)
     <flux:sidebar.brand :name="config('app.name', 'Laravel')" {{ $attributes }}>
         <x-slot name="logo" class="flex aspect-square size-8 items-center justify-center rounded-md bg-accent-content text-accent-foreground">
-            <img src="https://is3.cloudhost.id/alfa/smp/public/logo.png" alt="Logo SMP Al Musyaffa" class="size-6 object-contain" />
+            <img src="{{ asset('images/logo.png') }}" alt="Logo SMP Al Musyaffa" class="size-6 object-contain" />
         </x-slot>
     </flux:sidebar.brand>
 @else
     <flux:brand :name="config('app.name', 'Laravel')" {{ $attributes }}>
         <x-slot name="logo" class="flex aspect-square size-8 items-center justify-center rounded-md bg-accent-content text-accent-foreground">
-            <img src="https://is3.cloudhost.id/alfa/smp/public/logo.png" alt="Logo SMP Al Musyaffa" class="size-6 object-contain" />
+            <img src="{{ asset('images/logo.png') }}" alt="Logo SMP Al Musyaffa" class="size-6 object-contain" />
         </x-slot>
     </flux:brand>
 @endif
