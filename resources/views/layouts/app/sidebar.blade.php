@@ -16,9 +16,9 @@
                         Dashboard
                     </flux:sidebar.item>
                     <flux:sidebar.item icon="users" :href="route('alumni.participants')" :current="request()->routeIs('alumni.participants*')" wire:navigate>Data Peserta</flux:sidebar.item>
-                    <flux:sidebar.item icon="check-circle" :href="route('alumni.curation')" :current="request()->routeIs('alumni.curation')" wire:navigate>Kurasi</flux:sidebar.item>
                     <flux:sidebar.item icon="megaphone" :href="route('alumni.publications')" :current="request()->routeIs('alumni.publications')" wire:navigate>Publikasi</flux:sidebar.item>
                     <flux:sidebar.item icon="star" :href="route('alumni.scoring')" :current="request()->routeIs('alumni.scoring')" wire:navigate>Penilaian</flux:sidebar.item>
+                    <flux:sidebar.item icon="chart-bar" :href="route('alumni.results')" :current="request()->routeIs('alumni.results')" wire:navigate>Hasil Penilaian</flux:sidebar.item>
                 </flux:sidebar.group>
             </flux:sidebar.nav>
 

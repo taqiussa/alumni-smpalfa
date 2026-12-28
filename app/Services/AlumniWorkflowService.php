@@ -4,40 +4,46 @@ namespace App\Services;
 
 use App\Models\AlumniAuditLog;
 use App\Models\AlumniKriteria;
-use App\Models\AlumniKurasi;
 use App\Models\AlumniPenilaian;
 use App\Models\AlumniPeserta;
 use App\Models\AlumniPublikasi;
-use App\Models\AlumniRevisi;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class AlumniWorkflowService
 {
-    /** @param array<int, float|int|string> $scores */
+    /** @param array<string, float|int|string> $scores */
     public function score(AlumniPeserta $peserta, int $juriId, array $scores): void
     {
-        if ($peserta->status_kurasi !== 'lolos') {
-            throw ValidationException::withMessages(['score' => 'Hanya karya yang lolos kurasi dapat dinilai.']);
-        }
+        $validated = validator(['scores' => $scores], [
+            'scores' => ['required', 'array:'.implode(',', array_keys(AlumniScoringService::CRITERIA))],
+            'scores.materi' => ['required', 'numeric', 'between:0,100', 'decimal:0,2'],
+            'scores.artikulasi' => ['required', 'numeric', 'between:0,100', 'decimal:0,2'],
+            'scores.editing' => ['required', 'numeric', 'between:0,100', 'decimal:0,2'],
+        ], [
+            'scores.required' => 'Isi ketiga aspek penilaian.',
+            'scores.array' => 'Kriteria penilaian tidak valid.',
+            'scores.*.required' => 'Nilai wajib diisi.',
+            'scores.*.numeric' => 'Nilai harus berupa angka.',
+            'scores.*.between' => 'Nilai harus berada antara 0 sampai 100.',
+            'scores.*.decimal' => 'Nilai maksimal dua angka di belakang koma.',
+        ])->validate()['scores'];
 
-        $criteria = AlumniKriteria::query()->where('periode', $peserta->periode)->where('aktif', true)->orderBy('urutan')->get();
+        DB::transaction(function () use ($juriId, $peserta, $validated): void {
+            $peserta = AlumniPeserta::query()->lockForUpdate()->findOrFail($peserta->id);
+            if (! $peserta->activeVideo()->exists()) {
+                throw ValidationException::withMessages(['score' => 'Peserta belum memiliki karya video.']);
+            }
 
-        if ($criteria->isEmpty()) {
-            throw ValidationException::withMessages(['score' => 'Kriteria penilaian untuk periode ini belum tersedia.']);
-        }
-
-        DB::transaction(function () use ($criteria, $juriId, $peserta, $scores): void {
-            foreach ($criteria as $criterion) {
-                $value = $scores[$criterion->id] ?? null;
-
-                if (! is_numeric($value) || (float) $value < 0 || (float) $value > 100) {
-                    throw ValidationException::withMessages(["scores.{$criterion->id}" => 'Nilai harus berada antara 0 sampai 100.']);
-                }
+            foreach (AlumniScoringService::CRITERIA as $key => $name) {
+                $criterion = AlumniKriteria::query()->firstOrCreate(
+                    ['periode' => $peserta->periode, 'nama' => $name],
+                    ['bobot' => 1, 'urutan' => array_search($key, array_keys(AlumniScoringService::CRITERIA), true) + 1, 'aktif' => true],
+                );
 
                 AlumniPenilaian::query()->updateOrCreate(
                     ['peserta_id' => $peserta->id, 'kriteria_id' => $criterion->id, 'juri_id' => $juriId],
-                    ['nilai' => $value, 'final' => true, 'finalized_at' => now()],
+                    ['nilai' => $validated[$key], 'final' => true, 'finalized_at' => now()],
                 );
             }
 
@@ -46,48 +52,10 @@ class AlumniWorkflowService
         }, 3);
     }
 
-    public function curate(AlumniPeserta $peserta, string $status, ?string $catatan, int $userId): void
-    {
-        if (! in_array($status, ['lolos', 'ditolak', 'revisi'], true)) {
-            throw ValidationException::withMessages(['status' => 'Status kurasi tidak valid.']);
-        }
-
-        if (! in_array($peserta->status_kurasi, ['menunggu', 'revisi'], true)) {
-            throw ValidationException::withMessages(['status' => 'Karya ini sudah melalui proses kurasi akhir.']);
-        }
-
-        if (in_array($status, ['ditolak', 'revisi'], true) && blank($catatan)) {
-            throw ValidationException::withMessages(['catatan' => 'Catatan kurator wajib diisi untuk penolakan atau revisi.']);
-        }
-
-        DB::transaction(function () use ($peserta, $status, $catatan, $userId): void {
-            $before = $peserta->status_kurasi;
-            $peserta->update(['status_kurasi' => $status]);
-            AlumniKurasi::query()->create([
-                'peserta_id' => $peserta->id,
-                'user_id' => $userId,
-                'status_sebelum' => $before,
-                'status_sesudah' => $status,
-                'catatan' => $catatan,
-                'diproses_at' => now(),
-            ]);
-
-            if ($status === 'revisi') {
-                AlumniRevisi::query()->create([
-                    'peserta_id' => $peserta->id,
-                    'diminta_oleh' => $userId,
-                    'catatan' => $catatan,
-                ]);
-            }
-
-            $this->audit('alumni.curated', $peserta, $userId, ['status_kurasi' => $before], ['status_kurasi' => $status]);
-        }, 3);
-    }
-
     public function publish(AlumniPeserta $peserta, int $userId, ?string $platform, ?string $url): void
     {
-        if ($peserta->status_kurasi !== 'lolos') {
-            throw ValidationException::withMessages(['publication' => 'Hanya karya yang lolos kurasi dapat dipublikasikan.']);
+        if (! $peserta->activeVideo()->exists()) {
+            throw ValidationException::withMessages(['publication' => 'Peserta belum memiliki karya video.']);
         }
 
         DB::transaction(function () use ($peserta, $userId, $platform, $url): void {

@@ -25,9 +25,9 @@ Route::middleware(['auth:web', 'active-user'])->group(function () {
         Route::livewire('dashboard', 'pages::alumni.dashboard')->name('dashboard');
         Route::livewire('peserta', 'pages::alumni.participants')->name('participants');
         Route::livewire('peserta/{peserta}', 'pages::alumni.participant-detail')->name('participants.show');
-        Route::livewire('kurasi', 'pages::alumni.curation')->name('curation');
         Route::livewire('publikasi', 'pages::alumni.publications')->name('publications');
         Route::livewire('penilaian', 'pages::alumni.scoring')->name('scoring');
+        Route::livewire('hasil-penilaian', 'pages::alumni.results')->name('results');
         Route::get('ekspor/peserta', AlumniExportController::class)->name('export.participants');
         Route::get('video/{video}/putar', [AlumniVideoAccessController::class, 'play'])->name('video.play');
         Route::get('video/{video}/unduh', [AlumniVideoAccessController::class, 'download'])->name('video.download');

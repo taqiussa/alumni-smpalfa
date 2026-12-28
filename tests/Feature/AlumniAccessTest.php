@@ -44,7 +44,8 @@ test('an active user without alumni permissions can access every internal alumni
     $this->get(route('alumni.dashboard'))->assertOk();
     $this->get(route('alumni.participants'))->assertOk();
     $this->get(route('alumni.participants.show', $peserta))->assertOk();
-    $this->get(route('alumni.curation'))->assertOk();
+    $this->get('/alumni/kurasi')->assertNotFound();
+    $this->get(route('alumni.results'))->assertOk();
     $this->get(route('alumni.publications'))->assertOk();
     $this->get(route('alumni.scoring'))->assertOk();
     $this->get(route('alumni.export.participants'))->assertOk();
@@ -71,6 +72,8 @@ test('inactive SIAKAD accounts are rejected at login and on protected routes', f
 
 test('guests are redirected from internal alumni routes while the public registration remains available', function (): void {
     $this->get(route('alumni.dashboard'))->assertRedirect(route('login'));
+    $this->get(route('alumni.scoring'))->assertRedirect(route('login'));
+    $this->get(route('alumni.results'))->assertRedirect(route('login'));
     $this->get(route('alumni.register'))->assertOk();
 });
 
@@ -99,7 +102,7 @@ test('public and internal alumni pages declare a light only color scheme', funct
 
     $this->actingAs(User::factory()->create(), 'web');
 
-    foreach (['alumni.dashboard', 'alumni.participants', 'alumni.curation', 'alumni.publications', 'alumni.scoring'] as $routeName) {
+    foreach (['alumni.dashboard', 'alumni.participants', 'alumni.results', 'alumni.publications', 'alumni.scoring'] as $routeName) {
         $this->get(route($routeName))->assertOk()
             ->assertSee('<meta name="color-scheme" content="only light" />', false)
             ->assertSee("localStorage.setItem('flux.appearance', 'light')", false);
