@@ -16,12 +16,10 @@ class AlumniWorkflowService
     public function score(AlumniPeserta $peserta, int $juriId, array $scores): void
     {
         $validated = validator(['scores' => $scores], [
-            'scores' => ['required', 'array:'.implode(',', array_keys(AlumniScoringService::CRITERIA))],
-            'scores.materi' => ['required', 'numeric', 'between:0,100', 'decimal:0,2'],
-            'scores.artikulasi' => ['required', 'numeric', 'between:0,100', 'decimal:0,2'],
-            'scores.editing' => ['required', 'numeric', 'between:0,100', 'decimal:0,2'],
+            'scores' => ['required', 'array:'.implode(',', array_keys(AlumniScoringService::CRITERIA)), 'min:1'],
+            'scores.*' => ['required', 'numeric', 'between:0,100', 'decimal:0,2'],
         ], [
-            'scores.required' => 'Isi ketiga aspek penilaian.',
+            'scores.required' => 'Pilih jenis penilaian dan isi nilainya.',
             'scores.array' => 'Kriteria penilaian tidak valid.',
             'scores.*.required' => 'Nilai wajib diisi.',
             'scores.*.numeric' => 'Nilai harus berupa angka.',
@@ -35,7 +33,9 @@ class AlumniWorkflowService
                 throw ValidationException::withMessages(['score' => 'Peserta belum memiliki karya video.']);
             }
 
-            foreach (AlumniScoringService::CRITERIA as $key => $name) {
+            // Only save the submitted criteria; leave all other scores untouched.
+            foreach ($validated as $key => $nilai) {
+                $name = AlumniScoringService::CRITERIA[$key];
                 $criterion = AlumniKriteria::query()->firstOrCreate(
                     ['periode' => $peserta->periode, 'nama' => $name],
                     ['bobot' => 1, 'urutan' => array_search($key, array_keys(AlumniScoringService::CRITERIA), true) + 1, 'aktif' => true],
@@ -43,12 +43,14 @@ class AlumniWorkflowService
 
                 AlumniPenilaian::query()->updateOrCreate(
                     ['peserta_id' => $peserta->id, 'kriteria_id' => $criterion->id, 'juri_id' => $juriId],
-                    ['nilai' => $validated[$key], 'final' => true, 'finalized_at' => now()],
+                    ['nilai' => $nilai, 'final' => true, 'finalized_at' => now()],
                 );
             }
 
-            $peserta->update(['status_penilaian' => 'sudah']);
-            $this->audit('alumni.scored', $peserta, $juriId, [], ['status_penilaian' => 'sudah']);
+            // Keep the result and status consistent: a judge must complete all three criteria.
+            $status = app(AlumniScoringService::class)->summary($peserta->load('penilaian.kriteria')) === null ? 'belum' : 'sudah';
+            $peserta->update(['status_penilaian' => $status]);
+            $this->audit('alumni.scored', $peserta, $juriId, [], ['status_penilaian' => $status, 'scores' => $validated]);
         }, 3);
     }
 

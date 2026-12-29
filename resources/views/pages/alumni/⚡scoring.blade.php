@@ -4,6 +4,7 @@ use App\Models\AlumniPeserta;
 use App\Services\AlumniScoringService;
 use App\Services\AlumniWorkflowService;
 use Illuminate\Support\Collection;
+use Illuminate\Validation\Rule;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
@@ -16,12 +17,14 @@ new #[Layout('layouts.app'), Title('Penilaian Alumni')] class extends Component
 
     #[Url(as: 'peserta')] public string $selectedId = '';
 
-    public array $scores = [];
+    public string $criterion = '';
+
+    public $nilai = null;
 
     public function mount(): void
     {
         $this->periode = $this->periode ?: config('alumni.periode');
-        $this->loadScores();
+        $this->loadScore();
     }
 
     #[Computed]
@@ -47,30 +50,38 @@ new #[Layout('layouts.app'), Title('Penilaian Alumni')] class extends Component
 
     public function updatedPeriode(): void
     {
-        $this->reset('selectedId', 'scores');
+        $this->reset('selectedId', 'nilai');
         $this->resetValidation();
     }
 
     public function updatedSelectedId(): void
     {
-        $this->loadScores();
+        $this->loadScore();
     }
 
-    private function loadScores(): void
+    public function updatedCriterion(): void
     {
-        $this->resetValidation();
-        $this->scores = [];
+        $this->loadScore();
+    }
+
+    #[Computed]
+    public function savedScores(): Collection
+    {
         if (! $this->selected || ! auth()->check()) {
-            return;
+            return collect();
         }
 
-        $previous = $this->selected->penilaian()->where('juri_id', auth()->id())->where('final', true)
+        return $this->selected->penilaian()->where('juri_id', auth()->id())->where('final', true)
             ->whereHas('kriteria', fn ($query) => $query->where('periode', $this->periode)->whereIn('nama', array_values(AlumniScoringService::CRITERIA)))
             ->with('kriteria')->get()->keyBy(fn ($score) => $score->kriteria->nama);
+    }
 
-        foreach (AlumniScoringService::CRITERIA as $key => $name) {
-            $this->scores[$key] = $previous->get($name)?->nilai;
-        }
+    private function loadScore(): void
+    {
+        $this->resetValidation();
+        unset($this->savedScores);
+        $name = AlumniScoringService::CRITERIA[$this->criterion] ?? null;
+        $this->nilai = $name === null ? null : $this->savedScores->get($name)?->nilai;
     }
 
     public function save(AlumniWorkflowService $workflow): void
@@ -83,15 +94,28 @@ new #[Layout('layouts.app'), Title('Penilaian Alumni')] class extends Component
             return;
         }
 
-        $workflow->score($this->selected, (int) auth()->id(), $this->scores);
-        unset($this->participants);
+        $this->validate([
+            'criterion' => ['required', Rule::in(array_keys(AlumniScoringService::CRITERIA))],
+            'nilai' => ['required', 'numeric', 'between:0,100', 'decimal:0,2'],
+        ], [
+            'criterion.required' => 'Pilih jenis penilaian.',
+            'criterion.in' => 'Jenis penilaian tidak valid.',
+            'nilai.required' => 'Nilai wajib diisi.',
+            'nilai.numeric' => 'Nilai harus berupa angka.',
+            'nilai.between' => 'Nilai harus berada antara 0 sampai 100.',
+            'nilai.decimal' => 'Nilai maksimal dua angka di belakang koma.',
+        ]);
+
+        $workflow->score($this->selected, (int) auth()->id(), [$this->criterion => $this->nilai]);
+        unset($this->participants, $this->selected, $this->savedScores);
+        $this->loadScore();
         $this->dispatch('toast', type: 'success', message: 'Nilai berhasil disimpan.');
     }
 };
 ?>
 <div class="space-y-5">
     <div class="flex flex-wrap items-center justify-between gap-3">
-        <div><flux:heading size="xl">Penilaian Karya</flux:heading><flux:subheading>Pilih nama peserta, tonton video, lalu isi tiga aspek penilaian.</flux:subheading></div>
+        <div><flux:heading size="xl">Penilaian Karya</flux:heading><flux:subheading>Pilih peserta dan jenis penilaian yang ingin dinilai terlebih dahulu.</flux:subheading></div>
         <flux:button :href="route('alumni.results', ['periode' => $periode])" wire:navigate icon="chart-bar">Hasil Penilaian</flux:button>
     </div>
     <flux:card>
@@ -121,16 +145,39 @@ new #[Layout('layouts.app'), Title('Penilaian Alumni')] class extends Component
             <flux:card class="min-w-0">
                 <form wire:submit="save" class="space-y-4">
                     <flux:heading size="lg">Form Penilaian</flux:heading>
-                    <p class="text-sm text-slate-600">Setiap aspek 0–100. Jumlah maksimal 300.</p>
-                    @foreach(\App\Services\AlumniScoringService::CRITERIA as $key => $label)
-                        <flux:input type="number" min="0" max="100" step="0.01" wire:model="scores.{{ $key }}" :label="$label" :name="'scores.'.$key" required />
-                        <flux:error :name="'scores.'.$key"/>
-                    @endforeach
+                    <p class="text-sm text-slate-600">Simpan satu jenis penilaian setiap kali. Nilai yang lain tidak berubah.</p>
+                    <flux:select wire:model.live="criterion" label="Jenis penilaian">
+                        <option value="">Pilih jenis penilaian</option>
+                        @foreach(\App\Services\AlumniScoringService::CRITERIA as $key => $label)
+                            <option value="{{ $key }}">{{ $label }}</option>
+                        @endforeach
+                    </flux:select>
+                    <flux:error name="criterion"/>
+                    @if(isset(\App\Services\AlumniScoringService::CRITERIA[$criterion]))
+                        <div wire:key="nilai-{{ $selectedId }}-{{ $criterion }}">
+                            <flux:input type="number" min="0" max="100" step="0.01" wire:model="nilai" label="Nilai (0–100)" name="nilai" required />
+                            <flux:error name="nilai"/>
+                        </div>
+                    @endif
                     <flux:error name="score"/>
                     <div class="flex flex-wrap gap-2">
-                        <flux:button type="submit" variant="primary" wire:loading.attr="disabled" wire:target="save">Simpan Nilai</flux:button>
+                        <flux:button type="submit" variant="primary" :disabled="!isset(\App\Services\AlumniScoringService::CRITERIA[$criterion])" wire:loading.attr="disabled" wire:target="save,criterion,selectedId,periode">Simpan Nilai</flux:button>
                     </div>
                 </form>
+                <div class="mt-5 space-y-2 border-t border-slate-200 pt-4">
+                    <flux:heading size="sm">Nilai saya tersimpan ({{ $this->savedScores->count() }}/3)</flux:heading>
+                    @foreach(\App\Services\AlumniScoringService::CRITERIA as $label)
+                        <div class="flex items-center justify-between gap-3 rounded-lg bg-slate-50 px-3 py-2 text-sm">
+                            <span class="text-slate-700">{{ $label }}</span>
+                            @if($this->savedScores->has($label))
+                                <strong class="shrink-0 tabular-nums text-primary-dark">{{ number_format((float) $this->savedScores->get($label)->nilai, 2, ',', '.') }}</strong>
+                            @else
+                                <span class="shrink-0 text-slate-500">Belum dinilai</span>
+                            @endif
+                        </div>
+                    @endforeach
+                    <p class="text-xs text-slate-600">Ranking dihitung setelah ketiga jenis penilaian lengkap. Jumlah maksimal 300.</p>
+                </div>
             </flux:card>
         </div>
     @else
